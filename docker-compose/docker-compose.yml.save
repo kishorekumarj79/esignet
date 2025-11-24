@@ -1,0 +1,93 @@
+
+services:
+  database:
+    image: 'postgres:bookworm'
+    ports:
+      - 5455:5432
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+
+  redis:
+    image: redis:6.0
+    container_name: redis-server
+    ports:
+      - "6379:6379"
+    restart: always
+
+  mock-identity-system:
+    image: 'mosipid/mock-identity-system:0.11.2'
+    user: root
+    ports:
+      - 8082:8082
+    environment:
+      - container_user=mosip
+      - active_profile_env=default,local
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://database:5432/mosip_mockidentitysystem?currentSchema=mockidentitysystem
+      - SPRING_DATASOURCE_USERNAME=postgres
+      - SPRING_DATASOURCE_PASSWORD=postgres
+      - MOSIP_MOCK_IDA_KYC_TRANSACTION_TIMEOUT_SECS=900
+      - MOSIP_ESIGNET_HOST=13.203.236.51:8088
+      - JAVA_TOOL_OPTIONS=-Djdk.cgroup.disabled=true
+      - SERVER_ADDRESS=0.0.0.0
+      - MANAGEMENT_METRICS_ENABLE_PROCESSORS=false
+      - MANAGEMENT_METRICS_ENABLE_SYSTEM=false
+      - MANAGEMENT_METRICS_EXPORT_PROMETHEUS_ENABLED=false
+      - JAVA_TOOL_OPTIONS=-Djdk.disableLastCgroupV2=true -Djdk.cgroup.v2=false -Djdk.cgroup.disabled=true
+    depends_on:
+      - database
+
+  esignet:
+    image: 'mosipid/esignet-with-plugins:1.6.2'
+    user: root
+    ports:
+      - 8088:8088
+    environment:
+      - container_user=mosip
+      - active_profile_env=default,local
+      - plugin_name_env=esignet-mock-plugin.jar
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://database:5432/mosip_esignet?currentSchema=esignet
+      - MOSIP_ESIGNET_HOST=13.203.236.51
+      - MOSIP_ESIGNET_DOMAIN_URL=http://13.203.236.51:3000    
+ # ✅ Custom overrides for credential scopes and mappings
+      - driving_license_vc_ldp=Driving_License
+      - MOSIP_ESIGNET_SUPPORTED_CREDENTIAL_SCOPES={'driving_license_vc_ldp'}
+      - MOSIP_ESIGNET_CREDENTIAL_SCOPE_RESOURCE_MAPPING={'driving_license_vc_ldp':'http://13.203.236.51:8090/v1/certify/issuance/credential'}
+      - MOSIP_ESIGNET_MOCK_DOMAIN_URL=http://mock-identity-system:8082
+      - MOSIP_ESIGNET_INTEGRATION_KEY_BINDER=MockKeyBindingWrapperService
+      - SPRING_CACHE_TYPE=redis
+      - SPRING_REDIS_HOST=redis-server
+      - SPRING_REDIS_PASSWORD=
+      - KAFKA_ENABLED=false
+      - SERVER_ADDRESS=0.0.0.0
+      - SPRING_AUTOCONFIGURE_EXCLUDE=org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration,org.springframework.boot.actuate.autoconfigure.metrics.SystemMetricsAutoConfiguration
+      
+      # ✅ Combine Java options properly
+      - JAVA_TOOL_OPTIONS=-Djdk.disableLastCgroupV2=true -Djdk.cgroup.v2=false -Djdk.cgroup.disabled=true
+      # ✅ Disable Micrometer binders that cause NPE
+      - MANAGEMENT_METRICS_BINDERS_PROCESSOR_ENABLED=false
+      - MANAGEMENT_METRICS_BINDERS_SYSTEM_ENABLED=false
+      - MANAGEMENT_METRICS_EXPORT_PROMETHEUS_ENABLED=false
+    depends_on:
+      - database
+      - mock-identity-system
+      - redis
+
+
+  esignet-ui:
+    image: 'mosipid/oidc-ui:1.6.2'
+    user: root
+    ports:
+      - 3000:3000
+    environment:
+      - container_user=mosip
+      - MOSIP_ESIGNET_SUPPORTED_CREDENTIAL_SCOPES={"driving_licensce_vc_ldp"}
+      - MOSIP_ESIGNET_CREDENTIAL_SCOPE_RESOURCE_MAPPING={"driving_licensce_vc_ldp":"http://13.203.236.51:8090/v1/certify/issuance/credential"}
+      - DEFAULT_WELLKNOWN=%5B%7B%22name%22%3A%22OpenID%20Configuration%22%2C%22value%22%3A%22%2F.well-known%2Fopenid-configuration%22%7D%2C%7B%22name%22%3A%22Jwks%20Json%22%2C%22value%22%3A%22%2F.well-known%2Fjwks.json%22%7D%2C%7B%22name%22%3A%22Authorization%20Server%22%2C%22value%22%3A%22%2F.well-known%2Foauth-authorization-server%22%7D%5D
+      - SIGN_IN_WITH_ESIGNET_PLUGIN_URL=https://raw.githubusercontent.com/mosip/artifactory-ref-impl/master/artifacts/src/mosip-plugins/sign-in-with-esignet/sign-in-with-esignet.zip
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf
+    depends_on:
+      - esignet
